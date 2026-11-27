@@ -105,7 +105,7 @@ def _summary(sm):
         return {"available": False, "error": (sm or {}).get("error", "no data")}
     if sm.get("smartctl", {}).get("exit_status", 0) & 2 and "smart_status" not in sm:
         msgs = " ".join(m.get("string", "") for m in sm.get("smartctl", {}).get("messages", []))
-        if "STANDBY" in msgs.upper():
+        if "STANDBY" in msgs.upper() or "SLEEP MODE" in msgs.upper():
             return {"available": False, "asleep": True}
         return {"available": False, "error": msgs[-200:] or "SMART not readable through this USB bridge"}
     attrs = {a["name"]: a for a in sm.get("ata_smart_attributes", {}).get("table", [])}
