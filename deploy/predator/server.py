@@ -14,6 +14,7 @@ import base64, collections, hmac, json, os, re, secrets, subprocess, threading, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import system_controls
+import apps, drives
 
 IS_WIN = os.name == "nt"
 # LOCAL mode: this server runs ON Predator, so every "remote" command is run directly on this machine instead of over ssh.
@@ -952,6 +953,18 @@ def memory_status():
             "procs": sorted(procs, key=lambda p: p["swap"], reverse=True)[:10]}
 
 
+_drv = {"at": 0, "val": None}
+_drv_lock = threading.Lock()
+
+
+def drives_cached():
+    """Drive status, reused for 20 s (each refresh asks every spinning disk for its power state)."""
+    with _drv_lock:
+        if time.time() - _drv["at"] > 20 or not _drv["val"]:
+            _drv.update(val=drives.status(), at=time.time())
+        return _drv["val"]
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -983,6 +996,12 @@ class H(BaseHTTPRequestHandler):
                   "/api/system/jobs": system_controls.jobs,
                   "/api/system/monitor": system_controls.monitor_status}[p]
             return self.send(200, fn())
+        if p in ("/api/apps", "/api/drives") and LOCAL and self.auth():
+            return self.send(503, {"error": "Apps and Drives live on dcmini's Control Centre (dcmini-1:8793)."})
+        if p == "/api/apps" and self.auth():
+            return self.send(200, apps.status())
+        if p == "/api/drives" and self.auth():
+            return self.send(200, drives_cached())
         if p in ("/", "/index.html"):
             return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if p == "/api/memory" and self.auth():
@@ -1035,6 +1054,25 @@ class H(BaseHTTPRequestHandler):
                 return self.send(e.code, {"error": e.msg})
             except Exception:
                 return self.send(500, {"error": "Could not start system control."})
+        if self.path in ("/api/apps", "/api/drives"):
+            if not self.auth():
+                return None
+            if LOCAL:
+                return self.send(503, {"error": "Apps and Drives live on dcmini's Control Centre."})
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4096)) or b"{}")
+            except Exception:
+                return self.send(400, {"error": "Bad request."})
+            try:
+                if self.path == "/api/apps":
+                    return self.send(200, apps.act(body))
+                r = drives.act(body)
+                _drv["at"] = 0
+                return self.send(200, r)
+            except (apps.AppError, drives.DriveError) as e:
+                return self.send(e.code, {"error": str(e)})
+            except Exception as e:
+                return self.send(500, {"error": "Unexpected error: " + str(e)[:100]})
         if self.path == "/api/password":  # the owner picks their own password (replaces the token; the file stays 600)
             if not self.auth():
                 return None
@@ -1091,6 +1129,9 @@ def main():
     load_token()
     load_log()
     load_downloads()
+    if not LOCAL:
+        apps.init(DATA, log)
+        drives.init(DATA)
     threading.Thread(target=scan_files, daemon=True).start()  # warm the ~10 s file walk so the Models tab opens fast
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print(f"predator-control on 127.0.0.1:{PORT} ({'LOCAL mode, commands run on this machine' if LOCAL else 'ssh to ' + HOST})", flush=True)

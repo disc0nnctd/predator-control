@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""cc-root: the few root-only actions the Control Centre needs on dcmini. Installed root-owned at /usr/local/sbin/cc-root,
+called with `sudo -n /usr/local/sbin/cc-root ...` (NOPASSWD for this one file only).
+
+Every argument is checked against a fixed pattern or allowlist; nothing is passed to a shell.
+
+  cc-root smart <disk>                 SMART report as JSON; never wakes a sleeping drive (-n standby)
+  cc-root power <disk>                 active/idle or standby (hdparm -C)
+  cc-root spindown <disk> <minutes>    hd-idle timeout for one disk (0 = never), rewrites /etc/default/hd-idle
+  cc-root spindown-show                current hd-idle options
+  cc-root sleep <disk>                 spin the drive down now (hdparm -y)
+  cc-root eject <disk>                 sync, unmount its partitions, spin down: safe to unplug or move
+  cc-root mount <mountpoint>           mount an fstab entry under /mnt/
+  cc-root unit start|stop|restart <u>  one of the allowlisted system units below
+"""
+import json, os, re, subprocess, sys
+
+DISK = re.compile(r"^(sd[a-z]|nvme[0-9]n[0-9])$")
+UNITS = {"file-swipe.service", "mail-swipe.service", "photo-swipe.service"}
+HD_IDLE = "/etc/default/hd-idle"
+
+
+def die(msg, code=2):
+    print(json.dumps({"error": msg}))
+    sys.exit(code)
+
+
+def run(cmd, timeout=60):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def disk(name):
+    if not DISK.match(name or "") or not os.path.exists("/dev/" + name):
+        die("unknown disk")
+    return "/dev/" + name
+
+
+def by_id(name):
+    """Stable /dev/disk/by-id name for a disk (hd-idle follows symlinks), else the plain name."""
+    d = "/dev/disk/by-id"
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n.startswith(("usb-", "ata-")) and "-part" not in n and os.path.realpath(os.path.join(d, n)) == "/dev/" + name:
+            return os.path.join(d, n)
+    return name
+
+
+def read_opts():
+    try:
+        txt = open(HD_IDLE).read()
+    except OSError:
+        return txt_default(), None
+    m = re.search(r'^HD_IDLE_OPTS="([^"]*)"', txt, re.M)
+    return txt, (m.group(1) if m else None)
+
+
+def txt_default():
+    return 'START_HD_IDLE=true\nHD_IDLE_OPTS="-i 0"\n'
+
+
+def parse(opts):
+    """'-i 0 -a X -i 600 -a Y -i 0' -> {X: 600, Y: 0}; the leading -i is the default for unlisted disks."""
+    out, cur, tok = {}, None, (opts or "").split()
+    for i, t in enumerate(tok):
+        if t == "-a" and i + 1 < len(tok):
+            cur = tok[i + 1]
+        elif t == "-i" and i + 1 < len(tok) and cur:
+            out[cur] = int(tok[i + 1])
+    return out
+
+
+def main(a):
+    if not a:
+        die("no command")
+    c = a[0]
+    if c == "smart" and len(a) == 2:
+        dev = disk(a[1])
+        r = run(["smartctl", "-j", "-a", "-n", "standby", dev])
+        if '"Unknown USB bridge' in r.stdout or "Please specify device type" in r.stdout:
+            r = run(["smartctl", "-j", "-a", "-n", "standby", "-d", "sat", dev])
+        print(r.stdout or json.dumps({"error": r.stderr[-300:]}))
+        return
+    if c == "power" and len(a) == 2:
+        r = run(["hdparm", "-C", disk(a[1])])
+        m = re.search(r"drive state is:\s*(.+)", r.stdout)
+        print(json.dumps({"state": m.group(1).strip() if m else "unknown"}))
+        return
+    if c == "sleep" and len(a) == 2:
+        r = run(["hdparm", "-y", disk(a[1])])
+        print(json.dumps({"ok": r.returncode == 0, "detail": (r.stderr or "")[-200:]}))
+        return
+    if c == "spindown-show" and len(a) == 1:
+        _, opts = read_opts()
+        st = run(["systemctl", "is-active", "hd-idle"]).stdout.strip()
+        print(json.dumps({"opts": opts, "disks": parse(opts), "service": st}))
+        return
+    if c == "spindown" and len(a) == 3:
+        disk(a[1])
+        if not re.match(r"^\d{1,3}$", a[2]) or int(a[2]) > 240:
+            die("minutes must be 0-240")
+        key, secs = by_id(a[1]), int(a[2]) * 60
+        txt, opts = read_opts()
+        cur = parse(opts)
+        cur = {k: v for k, v in cur.items() if os.path.realpath(k if k.startswith("/") else "/dev/" + k) != "/dev/" + a[1]}
+        cur[key] = secs
+        new = "-i 0 " + " ".join(f"-a {k} -i {v}" for k, v in sorted(cur.items()))
+        if 'HD_IDLE_OPTS="' in txt:
+            txt = re.sub(r'^HD_IDLE_OPTS="[^"]*"', f'HD_IDLE_OPTS="{new}"', txt, flags=re.M)
+        else:
+            txt += f'\nHD_IDLE_OPTS="{new}"\n'
+        txt = re.sub(r"^START_HD_IDLE=.*$", "START_HD_IDLE=true", txt, flags=re.M)
+        if "START_HD_IDLE=" not in txt:
+            txt = "START_HD_IDLE=true\n" + txt
+        with open(HD_IDLE + ".tmp", "w") as f:
+            f.write(txt)
+        os.replace(HD_IDLE + ".tmp", HD_IDLE)
+        run(["systemctl", "enable", "hd-idle"])
+        r = run(["systemctl", "restart", "hd-idle"])
+        print(json.dumps({"ok": r.returncode == 0, "opts": new}))
+        return
+    if c == "eject" and len(a) == 2:
+        dev = disk(a[1])
+        run(["sync"], 120)
+        lb = json.loads(run(["lsblk", "-J", "-o", "PATH,MOUNTPOINT", dev]).stdout)
+        failed = []
+        for part in lb["blockdevices"][0].get("children", []) + lb["blockdevices"]:
+            if part.get("mountpoint") and part["mountpoint"].startswith(("/mnt/", "/media/")):
+                if run(["umount", part["path"]], 120).returncode:
+                    failed.append(part["mountpoint"])
+        if failed:
+            print(json.dumps({"ok": False, "detail": "busy: " + ", ".join(failed) + " (close what uses it)"}))
+            return
+        r = run(["hdparm", "-y", dev])
+        print(json.dumps({"ok": r.returncode == 0, "detail": "unmounted and spun down; safe to unplug or move"}))
+        return
+    if c == "mount" and len(a) == 2:
+        mp = a[1]
+        fstab = [l.split() for l in open("/etc/fstab") if l.strip() and not l.startswith("#")]
+        if not re.match(r"^/mnt/[A-Za-z0-9._-]+$", mp) or mp not in [f[1] for f in fstab if len(f) > 1]:
+            die("not an fstab mount under /mnt/")
+        r = run(["mount", mp], 60)
+        print(json.dumps({"ok": r.returncode == 0, "detail": (r.stderr or "mounted")[-300:]}))
+        return
+    if c == "unit" and len(a) == 3 and a[1] in ("start", "stop", "restart"):
+        if a[2] not in UNITS:
+            die("unit not allowed")
+        r = run(["systemctl", a[1], a[2]], 90)
+        print(json.dumps({"ok": r.returncode == 0, "detail": (r.stderr or "")[-200:]}))
+        return
+    die("bad command")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

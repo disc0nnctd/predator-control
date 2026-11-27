@@ -77,12 +77,28 @@ h2{font-size:1.25rem;margin:0 0 6px}
 
 <div id="app" class="hide">
 <nav class="tabs" id="machine-tabs" aria-label="Machine navigation">
+<button type="button" data-machine="apps" aria-controls="apps-controls">Apps</button>
+<button type="button" data-machine="drives" aria-controls="drives-controls">Drives</button>
 <button type="button" data-machine="dcmini" aria-controls="dcmini-controls">dcmini</button>
 <button type="button" data-machine="predator" aria-controls="predator-controls">Predator</button>
 </nav>
 <p class="d" id="system-integration-status">Loading system controls…</p>
 <details class="card"><summary>Recent system actions</summary><div id="system-jobs" aria-live="polite"></div></details>
-<section id="dcmini-controls" aria-labelledby="dcmini-heading">
+<section id="apps-controls" class="hide" aria-labelledby="apps-heading">
+<h2 id="apps-heading">Apps</h2>
+<p class="d">Every tile on the home page. Open starts a stopped app and waits for it. 🔒 = always on.</p>
+<p id="apps-msg" style="color:var(--warn);min-height:1.2em"></p>
+<div id="apps-list"></div>
+</section>
+<section id="drives-controls" class="hide" aria-labelledby="drives-heading">
+<h2 id="drives-heading">Drives</h2>
+<p class="d" id="drives-sub">Checking…</p>
+<p id="drives-msg" style="color:var(--warn);min-height:1.2em"></p>
+<div id="drives-list"></div>
+<details class="card"><summary>Drive care</summary><p>Spin down after 15–30 min idle · keep at 30–45°C, not stacked · use a powered hub or the drive's own adapter, not a cheap hub · don't move a spinning drive: Safe eject first · SMART is checked every 6 h without waking a sleeping drive.</p></details>
+<div class="card" id="usb-events"></div>
+</section>
+<section id="dcmini-controls" class="hide" aria-labelledby="dcmini-heading">
 <h2 id="dcmini-heading">dcmini controls</h2>
 <p class="d">Linux server · health, services, cooling, storage and network</p>
 <div class="card"><h3>Monitoring</h3><p class="d" id="system-monitor-time">Checking…</p><pre id="system-monitor" aria-live="polite"></pre></div>
@@ -267,7 +283,7 @@ async function tick(){
   const r=await api('/api/status');
   if(r.status===200){render(r.j);if(n++%3===0){pollLog();pollVoice();pollMemory()}}
 }
-function start(){initSystemControls();showMachine(localStorage.getItem('pc_machine')||'dcmini');$('login').classList.add('hide');$('app').classList.remove('hide');tick();clearInterval(timer);timer=setInterval(tick,3000);showTab(localStorage.getItem('pc_tab')||'control')}
+function start(){initSystemControls();showMachine(localStorage.getItem('pc_machine')||'apps');$('login').classList.add('hide');$('app').classList.remove('hide');tick();clearInterval(timer);timer=setInterval(tick,3000);showTab(localStorage.getItem('pc_tab')||'control')}
 
 function ask(text){return new Promise(res=>{$('dtxt').textContent=text;const d=$('dlg');d.onclose=()=>res(d.returnValue==='yes');d.showModal()})}
 
@@ -429,14 +445,16 @@ async function killProc(p){
 }
 $('gprefresh').onclick=loadGpu;$('gpall').onchange=loadGpu;
 function showMachine(machine){
-  if(!['dcmini','predator'].includes(machine))machine='dcmini';
-  for(const name of ['dcmini','predator'])$(name+'-controls').classList.toggle('hide',name!==machine);
+  if(!['apps','drives','dcmini','predator'].includes(machine))machine='apps';
+  for(const name of ['apps','drives','dcmini','predator'])$(name+'-controls').classList.toggle('hide',name!==machine);
   document.querySelectorAll('#machine-tabs button').forEach(b=>{
     const selected=b.dataset.machine===machine;
     b.classList.toggle('on',selected);
     b.setAttribute('aria-pressed',String(selected));
   });
   localStorage.setItem('pc_machine',machine);
+  if(machine==='apps')loadApps();
+  if(machine==='drives')loadDrives();
 }
 $('machine-tabs').onclick=e=>{const b=e.target.closest('button[data-machine]');if(b)showMachine(b.dataset.machine)};
 const loaded={};
@@ -526,4 +544,87 @@ setInterval(()=>{if(TOKEN&&systemReady)pollSystemJobs()},2500);
 setInterval(()=>{if(TOKEN&&systemReady)pollSystemMonitor()},30000);
 
 if(TOKEN)api('/api/status').then(r=>{if(r.status===200)start();else showLogin('')});else showLogin('');
-</script></body></html>
+</script>
+<script>
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const gb=n=>n==null?'?':n>=1e12?(n/1e12).toFixed(1)+' TB':n>=1e9?(n/1e9).toFixed(1)+' GB':(n/1e6).toFixed(0)+' MB';
+const ago=t=>{if(!t)return 'never';const m=(Date.now()/1000-t)/60;return m<1?'just now':m<60?Math.round(m)+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' d ago'};
+const cur=()=>localStorage.getItem('pc_machine');
+let APPS=[],appsBusy={};
+async function loadApps(){
+  const r=await api('/api/apps');if(r.status!==200){$('apps-msg').textContent=r.j.error||'Could not read apps.';return}APPS=r.j.apps;
+  const pill={running:['ok','Running'],stopped:['','Stopped'],partial:['warn','Partly running'],starting:['warn','Starting'],unknown:['warn','Unknown']};
+  $('apps-list').innerHTML=APPS.map(a=>{const[pc,pt]=pill[a.state]||['',a.state];const busy=appsBusy[a.id];
+   const live=a.state==='running'&&!a.answering?'<span class="pill warn">not answering</span>':'';
+   const idle=a.protected?'':`<select data-idle="${a.id}" title="Stop when nobody has it open"${a.controllable?'':' disabled'}>${[['','Never auto-stop'],[15,'Stop after 15 min idle'],[30,'Stop after 30 min idle'],[60,'Stop after 1 h idle'],[240,'Stop after 4 h idle']].map(([v,l])=>`<option value="${v}"${String(a.idle_min??'')===String(v)?' selected':''}>${l}</option>`).join('')}</select>`;
+   return `<div class="card"><div class="row" style="justify-content:space-between"><div><b>${esc(a.name)}</b> ${a.protected?'🔒':''} <span class="pill ${pc}">${busy?'<span class="spin"></span>'+busy:pt}</span> ${live}</div>
+   <div class="row"><button class="sm" data-open="${a.id}"${busy?' disabled':''}>Open</button>
+   ${a.controllable&&a.state!=='running'?`<button class="sec sm" data-app="start" data-id="${a.id}"${busy?' disabled':''}>Start</button>`:''}
+   ${a.controllable&&a.state!=='stopped'?`<button class="sec sm" data-app="restart" data-id="${a.id}"${busy?' disabled':''}>Restart</button>`:''}
+   ${a.controllable&&!a.protected&&a.state!=='stopped'?`<button class="sec sm" data-app="stop" data-id="${a.id}"${busy?' disabled':''}>Stop</button>`:''}${idle}</div></div>
+   <p class="d" style="margin:.3rem 0 0">${esc(a.detail)} · port ${a.local_port}${a.controllable?'':' · status only'}</p></div>`}).join('');
+}
+async function appAct(id,action,extra){
+  const a=APPS.find(x=>x.id===id);
+  if(action==='stop'&&!confirm('Stop '+a.name+'?'))return false;
+  appsBusy[id]={start:'Starting',stop:'Stopping',restart:'Restarting'}[action]||'…';loadApps();
+  const r=await api('/api/apps',Object.assign({id,action,confirm:true},extra||{}));
+  delete appsBusy[id];$('apps-msg').textContent=r.status===200?'':(r.j.error||'Failed.');await loadApps();return r.status===200;
+}
+async function openApp(id){
+  const a=APPS.find(x=>x.id===id),w=window.open('about:blank','_blank');
+  if(a.state!=='running'||!a.answering){
+    if(a.state!=='running'&&a.controllable&&!(await appAct(id,'start'))){w&&w.close();return}
+    appsBusy[id]='Waiting for it to answer';loadApps();
+    for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));const r=await api('/api/apps');const b=(r.j.apps||[]).find(x=>x.id===id);if(b&&b.answering)break}
+    delete appsBusy[id];loadApps();
+  }
+  if(w)w.location=a.url;else location.href=a.url;
+}
+$('apps-list').onclick=e=>{const o=e.target.closest('[data-open]');if(o)return openApp(o.dataset.open);const b=e.target.closest('[data-app]');if(b)appAct(b.dataset.id,b.dataset.app)};
+$('apps-list').onchange=e=>{const s=e.target.closest('[data-idle]');if(s)appAct(s.dataset.idle,'idle',{minutes:s.value?Number(s.value):null})};
+
+let DRV=[];
+async function loadDrives(){
+  const r=await api('/api/drives');if(r.status!==200){$('drives-sub').textContent=r.j.error||'Could not read drives.';return}
+  DRV=r.j.disks;
+  $('drives-sub').innerHTML=r.j.helper?'Health, temperature, sleep and usage. Refreshes every 20 s.':'⚠ SMART, sleep and eject need the one-time root setup: run <code>sudo sh ~/predator-control/deploy/dcmini-root/install.sh</code> in a terminal.';
+  const lv={ok:'ok',warn:'warn',bad:'bad',info:''};
+  $('drives-list').innerHTML=DRV.map(d=>{const s=d.smart||{};
+   const asleep=d.power&&/standby|sleep/.test(d.power);
+   const parts=d.parts.map(p=>{const pct=p.total?Math.round(p.used/p.total*100):null;
+     return `<div style="margin-top:6px">${esc(p.label||p.name)} · ${esc(p.fstype||'')} · ${p.mountpoint?esc(p.mountpoint):'<i>not mounted</i>'} ${pct!=null?`· ${gb(p.used)} of ${gb(p.total)} (${pct}%)<div class="bar"><i style="width:${pct}%;background:${pct>90?'var(--bad)':pct>80?'var(--warn)':'var(--ok)'}"></i></div>`:''}
+     ${!p.mountpoint&&p.fstab&&r.j.helper?`<button class="sec sm" data-drv="mount" data-mp="${esc(p.fstab)}">Mount at ${esc(p.fstab)}</button>`:''}</div>`}).join('');
+   const io=d.io&&d.io.rate?` · now ${gb(d.io.rate.read_bps)}/s read, ${gb(d.io.rate.write_bps)}/s write`:'';
+   const temps=d.temps.length>1?` · last ${d.temps.length} temps ${Math.min(...d.temps)}–${Math.max(...d.temps)}°C`:'';
+   const usb=d.tran==='usb'&&d.rota;
+   return `<div class="card"><div class="row" style="justify-content:space-between"><div><b>${esc(d.model||d.name)}</b> <span class="d">${gb(d.size)} · ${esc(d.tran||'')} · ${d.rota?'HDD':'SSD'} · /dev/${d.name}</span></div>
+    <div>${d.power?`<span class="pill ${asleep?'':'ok'}">${asleep?'Asleep':'Spinning'}</span>`:''} ${s.temp!=null?`<span class="pill ${s.temp>50?'bad':s.temp>45?'warn':'ok'}">${s.temp}°C</span>`:''}</div></div>
+    <div style="margin-top:6px">${d.checks.map(c=>`<div><span class="pill ${lv[c.level]}">${c.level==='ok'?'✓':c.level==='info'?'i':'!'}</span> ${esc(c.text)}</div>`).join('')}</div>
+    ${s.power_on_hours!=null?`<div class="kv"><b>Powered on</b><span>${s.power_on_hours.toLocaleString()} h (${(s.power_on_hours/8766).toFixed(1)} y) · ${s.power_cycles??'?'} power cycles</span>
+     <b>Sectors</b><span>${s.reallocated??'?'} remapped · ${s.pending??'?'} pending · ${s.uncorrectable??'?'} unreadable</span>
+     ${s.load_cycles!=null?`<b>Head parks</b><span>${s.load_cycles.toLocaleString()}</span>`:''}
+     ${s.nvme_used_pct!=null?`<b>Wear</b><span>${s.nvme_used_pct}% used · ${s.nvme_media_errors} media errors</span>`:''}
+     <b>Checked</b><span>${ago(d.smart_at)}${temps}</span></div>`:d.smart_error?`<p class="d">SMART: ${esc(d.smart_error)}</p>`:''}
+    <p class="d">Total ${gb(d.io&&d.io.read_total)} read, ${gb(d.io&&d.io.write_total)} written since boot${io}</p>
+    ${parts}
+    ${r.j.helper?`<div class="row" style="margin-top:8px"><button class="sec sm" data-drv="check" data-disk="${d.name}">Check health</button>
+     ${usb?`<select data-spin="${d.name}">${[[0,'Never sleep'],[10,'Sleep after 10 min'],[15,'Sleep after 15 min'],[20,'Sleep after 20 min'],[30,'Sleep after 30 min'],[60,'Sleep after 1 h']].map(([v,l])=>`<option value="${v}"${d.spindown_min===v?' selected':''}>${l}</option>`).join('')}${d.spindown_min==null?'<option selected disabled>Sleep: not set</option>':''}</select>
+     ${!asleep?`<button class="sec sm" data-drv="sleep" data-disk="${d.name}">Sleep now</button>`:''}<button class="sec sm" data-drv="eject" data-disk="${d.name}">Safe eject</button>`:''}</div>`:''}</div>`}).join('');
+  const u=r.j.usb_events;
+  $('usb-events').innerHTML=u?`<h3>USB / power stability (7 days)</h3><p>${u.count?`<span class="pill warn">${u.count} resets or I/O errors</span> often a weak hub, cable or power adapter.`:'<span class="pill ok">✓</span> No USB resets or disk I/O errors.'}</p>${u.last.length?'<pre style="white-space:pre-wrap;font-size:.75rem">'+esc(u.last.join('\n'))+'</pre>':''}`:'';
+}
+async function drvAct(body,label){
+  $('drives-msg').textContent=label+'…';
+  const r=await api('/api/drives',body);
+  $('drives-msg').textContent=r.status===200?(r.j.detail||r.j.ok===false?(r.j.detail||'Failed.'):'Done.'):(r.j.error||'Failed.');loadDrives();
+}
+$('drives-list').onclick=e=>{const b=e.target.closest('[data-drv]');if(!b)return;const a=b.dataset.drv,d=DRV.find(x=>x.name===b.dataset.disk);
+  if(a==='mount')return drvAct({action:'mount',mountpoint:b.dataset.mp,disk:''},'Mounting');
+  if(a==='eject'&&!confirm('Unmount and spin down '+d.model+'? Close anything using it first.'))return;
+  if(a==='sleep'&&!confirm('Spin down '+d.model+' now?'))return;
+  drvAct({action:a,disk:d.name,confirm:true},{check:'Reading SMART (up to a minute)',sleep:'Spinning down',eject:'Ejecting'}[a])};
+$('drives-list').onchange=e=>{const s=e.target.closest('[data-spin]');if(s)drvAct({action:'spindown',disk:s.dataset.spin,minutes:Number(s.value)},'Saving sleep timer')};
+setInterval(()=>{if(!TOKEN)return;if(cur()==='apps')loadApps();if(cur()==='drives')loadDrives()},10000);
+</script>
+</body></html>
