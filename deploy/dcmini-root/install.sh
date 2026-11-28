@@ -10,6 +10,10 @@ echo 'notdc ALL=(root) NOPASSWD: /usr/local/sbin/cc-root' > "$TMP"
 visudo -cf "$TMP"
 install -o root -g root -m 0440 "$TMP" /etc/sudoers.d/control-centre
 rm -f "$TMP"
+# Seagate USB cases block SMART under uas: use usb-storage for them (takes effect on next plug-in / reboot)
+printf '%s\n' '# Seagate USB cases: usb-storage instead of uas so smartctl can read full SMART' \
+  'options usb-storage quirks=0bc2:2037:u,0bc2:ab26:u' > /etc/modprobe.d/seagate-smart.conf
+update-initramfs -u
 # 20 min spin-down for both external Seagates (change later from the Drives tab)
 for d in $(lsblk -dno NAME,TRAN | awk '$2=="usb"{print $1}'); do /usr/local/sbin/cc-root spindown "$d" 20; done
 echo "done: cc-root installed, hd-idle running: $(systemctl is-active hd-idle)"
