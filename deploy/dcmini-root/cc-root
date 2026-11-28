@@ -4,7 +4,7 @@ called with `sudo -n /usr/local/sbin/cc-root ...` (NOPASSWD for this one file on
 
 Every argument is checked against a fixed pattern or allowlist; nothing is passed to a shell.
 
-  cc-root smart <disk>                 SMART report as JSON; never wakes a sleeping drive (-n standby)
+  cc-root smart <disk> [wake]          SMART report as JSON; without 'wake' never wakes a sleeping drive
   cc-root power <disk>                 active/idle or standby (hdparm -C)
   cc-root spindown <disk> <minutes>    hd-idle timeout for one disk (0 = never), rewrites /etc/default/hd-idle
   cc-root spindown-show                current hd-idle options
@@ -72,11 +72,19 @@ def main(a):
     if not a:
         die("no command")
     c = a[0]
-    if c == "smart" and len(a) == 2:
+    if c == "smart" and (len(a) == 2 or len(a) == 3 and a[2] == "wake"):
         dev = disk(a[1])
-        r = run(["smartctl", "-j", "-a", "-n", "standby", dev])
+        nap = [] if len(a) == 3 else ["-n", "standby"]  # "wake": the owner pressed Check, spin it up if asleep
+        r = run(["smartctl", "-j", "-a", *nap, dev])
         if '"Unknown USB bridge' in r.stdout or "Please specify device type" in r.stdout:
-            r = run(["smartctl", "-j", "-a", "-n", "standby", "-d", "sat", dev])
+            r = run(["smartctl", "-j", "-a", *nap, "-d", "sat", dev])
+        if '"smart_status"' not in r.stdout and '"STANDBY' not in r.stdout.upper() and "SLEEP mode" not in r.stdout:
+            # USB case blocks ATA pass-through: the SCSI health flag (failure predicted or not) is all it gives
+            h = run(["smartctl", "-H", *nap, "-d", "scsi", dev])
+            m = re.search(r"SMART Health Status:\s*(\S+)", h.stdout)
+            if m:
+                print(json.dumps({"smart_status": {"passed": m.group(1).upper() == "OK"}, "limited": True}))
+                return
         print(r.stdout or json.dumps({"error": r.stderr[-300:]}))
         return
     if c == "power" and len(a) == 2:

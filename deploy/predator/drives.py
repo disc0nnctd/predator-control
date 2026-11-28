@@ -108,6 +108,8 @@ def _summary(sm):
         if "STANDBY" in msgs.upper() or "SLEEP MODE" in msgs.upper():
             return {"available": False, "asleep": True}
         return {"available": False, "error": msgs[-200:] or "SMART not readable through this USB bridge"}
+    if sm.get("limited"):
+        return {"available": True, "limited": True, "passed": sm["smart_status"]["passed"]}
     attrs = {a["name"]: a for a in sm.get("ata_smart_attributes", {}).get("table", [])}
 
     def raw(*names):
@@ -137,13 +139,13 @@ def _summary(sm):
     }
 
 
-def check_smart(name):
+def check_smart(name, wake=False):
     if not DISK_RE.match(name or ""):
         raise DriveError("Unknown disk.")
     serial = next((d.get("serial") or d["name"] for d in _disks() if d["name"] == name), None)
     if serial is None:
         raise DriveError("Unknown disk.")
-    s = _summary(_helper("smart", name))
+    s = _summary(_helper("smart", name, *(["wake"] if wake else [])))
     with _lock:
         h = _history.setdefault(serial, {"log": []})
         if s.get("available"):
@@ -180,6 +182,8 @@ def _verdict(d):
             checks.append(("bad", "SMART reports a failure: copy the data off this drive now"))
         elif (s.get("reallocated") or 0) > 0 or (s.get("pending") or 0) > 0 or (s.get("uncorrectable") or 0) > 0:
             checks.append(("warn", f"Bad sectors: {s.get('reallocated') or 0} remapped, {s.get('pending') or 0} pending. Back up; watch for growth"))
+        elif s.get("limited"):
+            checks.append(("ok", "Health flag OK (this USB case hides temperature and sector counts)"))
         else:
             checks.append(("ok", "SMART health passed, no bad sectors"))
         grown = d.get("grown") or {}
@@ -259,7 +263,7 @@ def act(body):
     if name not in names:
         raise DriveError("Unknown disk.")
     if a == "check":
-        return {"ok": True, "smart": check_smart(name)}
+        return {"ok": True, "smart": check_smart(name, wake=bool(body.get("wake")))}
     if a == "spindown":
         m = body.get("minutes")
         if not isinstance(m, int) or not 0 <= m <= 240:

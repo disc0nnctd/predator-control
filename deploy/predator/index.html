@@ -623,7 +623,7 @@ $('drives-list').onclick=e=>{const b=e.target.closest('[data-drv]');if(!b)return
   if(a==='mount')return drvAct({action:'mount',mountpoint:b.dataset.mp,disk:''},'Mounting');
   if(a==='eject'&&!confirm('Unmount and spin down '+d.model+'? Close anything using it first.'))return;
   if(a==='sleep'&&!confirm('Spin down '+d.model+' now?'))return;
-  drvAct({action:a,disk:d.name,confirm:true},{check:'Reading SMART (up to a minute)',sleep:'Spinning down',eject:'Ejecting'}[a])};
+  drvAct({action:a,disk:d.name,confirm:true,wake:a==='check'},{check:'Reading SMART (up to a minute)',sleep:'Spinning down',eject:'Ejecting'}[a])};
 $('drives-list').onchange=e=>{const s=e.target.closest('[data-spin]');if(s)drvAct({action:'spindown',disk:s.dataset.spin,minutes:Number(s.value)},'Saving sleep timer')};
 setInterval(()=>{if(!TOKEN)return;if(cur()==='apps')loadApps();if(cur()==='drives')loadDrives()},10000);
 </script>
