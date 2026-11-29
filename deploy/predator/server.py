@@ -14,7 +14,7 @@ import base64, collections, hmac, json, os, re, secrets, subprocess, threading, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import system_controls
-import alerts, apps, drives
+import alerts, apps, drives, ha_push
 
 IS_WIN = os.name == "nt"
 # LOCAL mode: this server runs ON Predator, so every "remote" command is run directly on this machine instead of over ssh.
@@ -1133,6 +1133,7 @@ def main():
         alerts.init(DATA)
         apps.init(DATA, log)
         drives.init(DATA)
+        ha_push.start(DATA, drives_cached)
     threading.Thread(target=scan_files, daemon=True).start()  # warm the ~10 s file walk so the Models tab opens fast
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print(f"predator-control on 127.0.0.1:{PORT} ({'LOCAL mode, commands run on this machine' if LOCAL else 'ssh to ' + HOST})", flush=True)
