@@ -14,7 +14,7 @@ import base64, collections, hmac, json, os, re, secrets, subprocess, threading, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import system_controls
-import apps, drives
+import alerts, apps, drives
 
 IS_WIN = os.name == "nt"
 # LOCAL mode: this server runs ON Predator, so every "remote" command is run directly on this machine instead of over ssh.
@@ -1130,6 +1130,7 @@ def main():
     load_log()
     load_downloads()
     if not LOCAL:
+        alerts.init(DATA)
         apps.init(DATA, log)
         drives.init(DATA)
     threading.Thread(target=scan_files, daemon=True).start()  # warm the ~10 s file walk so the Models tab opens fast

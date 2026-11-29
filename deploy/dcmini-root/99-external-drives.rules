@@ -1,0 +1,5 @@
+# Mount the external drives whenever they (re)appear; unmount cleanly when they vanish (Control Centre, drive-hook)
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="012F-9CEF", ENV{SYSTEMD_WANTS}+="mnt-expansion.mount"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="4BFF14AE7C4F3763", ENV{SYSTEMD_WANTS}+="mnt-seagate.mount"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="012F-9CEF", RUN+="/usr/bin/systemd-run --no-block --collect /usr/local/sbin/drive-hook gone /mnt/expansion"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="4BFF14AE7C4F3763", RUN+="/usr/bin/systemd-run --no-block --collect /usr/local/sbin/drive-hook gone /mnt/seagate"

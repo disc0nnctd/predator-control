@@ -1,0 +1,15 @@
+[Unit]
+Description=Containers follow external drive %f
+BindsTo=%i.mount
+After=%i.mount docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/drive-hook up %f
+ExecStop=/usr/local/sbin/drive-hook down %f
+TimeoutSec=180
+
+[Install]
+WantedBy=%i.mount

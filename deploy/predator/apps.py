@@ -7,6 +7,7 @@ Only fixed commands run: docker start/stop <known container>, systemctl --user <
 allowlisted system units.
 """
 import json, os, re, subprocess, threading, time, urllib.request
+import alerts
 from pathlib import Path
 
 HOMEPAGE = Path.home() / "homepage/index.html"
@@ -275,6 +276,15 @@ def _idle_loop():
         try:
             for a in status(fresh=True)["apps"]:
                 st = _state["apps"].get(a["id"], {})
+                if a["protected"]:  # always-on apps: alert after 10 min not answering, and when back
+                    if a["answering"]:
+                        st.pop("down_since", None)
+                        alerts.clear("app:" + a["id"], f"🟢 **{a['name']}** is answering again.")
+                    else:
+                        st.setdefault("down_since", time.time())
+                        if time.time() - st["down_since"] > 600:
+                            alerts.raise_("app:" + a["id"], f"🔴 **{a['name']} is down** for {int((time.time() - st['down_since']) // 60)} min "
+                                          f"({a['detail'][:120]}). Control Centre → Apps.")
                 if a["state"] != "running":
                     continue
                 if _conns(a["local_port"]):

@@ -5,6 +5,7 @@ go through /usr/local/sbin/cc-root via `sudo -n` (deploy/dcmini-root). SMART is 
 is never woken just to be checked: the last reading is kept instead.
 """
 import json, os, re, shutil, subprocess, threading, time
+import alerts
 from pathlib import Path
 
 HELPER = "/usr/local/sbin/cc-root"
@@ -149,8 +150,11 @@ def check_smart(name, wake=False):
     with _lock:
         h = _history.setdefault(serial, {"log": []})
         if s.get("available"):
+            prev = h.get("smart") or {}
             h["smart"], h["at"] = s, time.time()
-            h.setdefault("first", {k: s.get(k) for k in ("reallocated", "pending", "uncorrectable", "crc_errors")})
+            if not s.get("limited") and not any((h.get("first") or {}).values()):
+                h["first"] = {k: s.get(k) for k in ("reallocated", "pending", "uncorrectable", "crc_errors")}
+            _alerts(serial, name, s, prev)
             h["log"] = (h["log"] + [[int(time.time()), s.get("temp"), s.get("reallocated"), s.get("pending")]])[-500:]
         elif s.get("asleep"):
             h["asleep_at"] = time.time()
@@ -160,9 +164,49 @@ def check_smart(name, wake=False):
     return s
 
 
+def _alerts(serial, name, s, prev):
+    label = next(((d.get("model") or name).strip() for d in _disks() if d["name"] == name), name)
+    if s.get("passed") is False or s.get("failing_attrs"):
+        alerts.raise_("smart-fail:" + serial, f"🔴 **{label} ({name}) reports SMART FAILURE.** Copy its data off now.")
+    if s.get("limited"):
+        return
+    bad = sum(s.get(k) or 0 for k in ("reallocated", "pending", "uncorrectable"))
+    was = sum(prev.get(k) or 0 for k in ("reallocated", "pending", "uncorrectable")) if prev and not prev.get("limited") else None
+    if was is not None and bad > was:
+        alerts.raise_(f"sectors:{serial}:{bad}", f"🟠 **{label}: bad sectors went from {was} to {bad}.** "
+                      "Back it up; a growing count means the drive is wearing out.")
+    t = s.get("temp")
+    if t is not None and t > 50:
+        alerts.raise_("temp:" + serial, f"🟠 **{label} is {t}°C** (aim 30–45). Give it airflow; don't stack drives.")
+    elif t is not None and t <= 45:
+        alerts.clear("temp:" + serial, f"🟢 {label} cooled to {t}°C.")
+    crc, crc_was = s.get("crc_errors"), (prev or {}).get("crc_errors")
+    if crc is not None and crc_was is not None and crc >= crc_was + 3:
+        alerts.raise_(f"crc:{serial}:{crc}", f"🟠 **{label}: USB link errors rose {crc_was} → {crc}.** Try another cable or port.")
+
+
+_usb_seen = {"last": None}
+
+
+def _usb_alert():
+    """New USB resets / disk I/O errors in the kernel log since the last look (disconnects are alerted by drive-hook)."""
+    ev = _usb_events() or {}
+    lines = [l for l in ev.get("last", []) if "USB disconnect" not in l]
+    newest = lines[-1] if lines else None
+    if _usb_seen["last"] is not None and newest and newest != _usb_seen["last"]:
+        alerts.raise_("usb:" + newest[:32], "🟠 **USB storage trouble on dcmini:** `" + newest[-160:] + "`. "
+                      "Often a weak hub, cable or power adapter. Control Centre → Drives.")
+    _usb_seen["last"] = newest or ""
+
+
 def _loop():
     time.sleep(60)
     while True:
+        try:
+            alerts.check_space()
+            _usb_alert()
+        except Exception:
+            pass
         if os.path.exists(HELPER):
             for d in _disks():
                 last = _history.get(d.get("serial") or d["name"], {}).get("at", 0)

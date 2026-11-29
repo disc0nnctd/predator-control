@@ -1,0 +1,52 @@
+#!/bin/sh
+# drive-hook up|down <mountpoint>: keep the containers that use an external drive in step with it, and alert on Discord.
+#   down: the drive went away (or shutdown): stop containers bound under it so nothing writes into the empty folder
+#   up:   it is mounted again: start the ones we stopped, restart the rest so they see the new mount
+# Run by drive-hook@<mount-unit>.service (BindsTo the mount unit). Discord: notdc's `hermes send`.
+set -u
+ACT=$1; MP=$2
+case "$MP" in /mnt/[A-Za-z0-9._-]*) ;; *) echo "bad mountpoint"; exit 2;; esac
+STATE=/var/lib/drive-hook; mkdir -p "$STATE"
+REC="$STATE/$(basename "$MP").stopped"
+alert() {
+  # quiet during boot (first 5 min) and shutdown: those are expected, not events
+  up=$(cut -d. -f1 /proc/uptime)
+  [ "$(systemctl is-system-running 2>/dev/null)" = stopping ] && return 0
+  [ "$up" -lt 300 ] && return 0
+  runuser -u notdc -- timeout 30 /home/notdc/.local/bin/hermes send -q -t discord:dcmini-global "$1" || true
+}
+users() {  # containers (any state) with a bind mount source under $MP
+  for c in $(docker ps -aq 2>/dev/null); do
+    if docker inspect "$c" --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep -q "^$MP\(/\|$\)"; then
+      docker inspect "$c" --format '{{.Name}}' | tr -d /
+    fi
+  done
+}
+if [ "$ACT" = gone ]; then
+  # udev: the device vanished. Run the down step (via the unit), then drop the dead mount so a replug can mount again.
+  systemctl stop "drive-hook@$(systemd-escape -p "$MP").service"
+  umount -l "$MP" 2>/dev/null
+  systemctl reset-failed "$(systemd-escape -p "$MP").mount" 2>/dev/null
+  exit 0
+elif [ "$ACT" = down ]; then
+  running=""
+  for c in $(users); do
+    [ "$(docker inspect "$c" --format '{{.State.Running}}')" = true ] && running="$running $c"
+  done
+  [ -n "$running" ] && docker stop $running >/dev/null
+  echo "$running" > "$REC"
+  alert "🔴 **Drive gone: $MP** (unmounted or disconnected). Stopped:${running:- nothing}. They restart by themselves when it's back. Check the cable/power; Control Centre → Drives."
+elif [ "$ACT" = up ]; then
+  for i in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
+  stopped=$(cat "$REC" 2>/dev/null || true)
+  restarted=""
+  for c in $(users); do
+    if echo " $stopped " | grep -q " $c "; then docker start "$c" >/dev/null && restarted="$restarted $c"
+    elif [ "$(docker inspect "$c" --format '{{.State.Running}}')" = true ]; then docker restart "$c" >/dev/null && restarted="$restarted $c"
+    fi
+  done
+  rm -f "$REC"
+  alert "🟢 **Drive back: $MP**. Restarted:${restarted:- nothing}."
+else
+  echo "usage: drive-hook up|down|gone <mountpoint>"; exit 2
+fi

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import apps, drives
+import alerts, apps, drives
 
 loader = importlib.machinery.SourceFileLoader("cc_root", str(ROOT / "deploy/dcmini-root/cc-root"))
 spec = importlib.util.spec_from_loader("cc_root", loader)
@@ -73,6 +73,22 @@ class Drives(unittest.TestCase):
                              "smart": {"available": True, "passed": True, "temp": 52, "reallocated": 3, "pending": 0}})
         levels = {c["text"].split()[0]: c["level"] for c in v}
         self.assertEqual(levels["Bad"], "warn"); self.assertEqual(levels["Temperature"], "bad"); self.assertEqual(levels["Spins"], "ok")
+
+
+class Alerts(unittest.TestCase):
+    def test_dedup_and_resolve(self):
+        alerts.init(tempfile.mkdtemp())
+        with patch.object(alerts, "_send") as send:
+            alerts.raise_("k", "down"); alerts.raise_("k", "down")
+            self.assertEqual(send.call_count, 1)
+            alerts.clear("k", "up"); alerts.clear("k", "up")
+            self.assertEqual(send.call_count, 2)
+            drives._alerts("S1", "sdz", {"available": True, "passed": True, "temp": 55, "reallocated": 4, "pending": 0,
+                                         "uncorrectable": 0, "crc_errors": 9},
+                           {"available": True, "reallocated": 1, "pending": 0, "uncorrectable": 0, "crc_errors": 2})
+            texts = " ".join(c.args[0] for c in send.call_args_list[2:])
+            for word in ("bad sectors went from 1 to 4", "55°C", "link errors rose 2 → 9"):
+                self.assertIn(word, texts)
 
 
 class Helper(unittest.TestCase):
